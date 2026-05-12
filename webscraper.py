@@ -1,14 +1,39 @@
 import requests
 import time
+import sqlite3
+import os
+from datetime import datetime, timezone
 
-#Current Park ID is Magic KINDGOM
-#TODO Update to select park ID
-#PARK_ID Max = 118
 PARK_ID = 6
-
 URL = f"https://queue-times.com/parks/{PARK_ID}/queue_times.json"
 
+DB_NAME = os.path.join("data", "ride_data.db")
 
+
+# ----------------------------
+# INIT DATABASE
+# ----------------------------
+def init_db():
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS waits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT,
+            ride_name TEXT,
+            wait INTEGER,
+            status TEXT
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+# ----------------------------
+# SCRAPE DATA
+# ----------------------------
 def get_wait_times():
     data = requests.get(URL).json()
 
@@ -18,7 +43,6 @@ def get_wait_times():
         for ride in land["rides"]:
             wait = ride["wait_time"]
 
-            # skip "Meet" or any non-numeric wait times
             if not isinstance(wait, int):
                 continue
 
@@ -28,15 +52,42 @@ def get_wait_times():
                 "status": "OPEN" if ride["is_open"] else "CLOSED"
             })
 
-    rides.sort(key=lambda x: x["name"])
+    return rides
 
-    print("\nMagic Kingdom Wait Times\n")
+
+# ----------------------------
+# SAVE SNAPSHOT TO DB
+# ----------------------------
+def save_to_db(rides):
+    conn = sqlite3.connect(DB_NAME)
+    c = conn.cursor()
+
+    timestamp = datetime.now(timezone.utc).isoformat()
 
     for r in rides:
-        print(f"{r['name']}: {r['wait']} min ({r['status']})")
+        c.execute("""
+            INSERT INTO waits (timestamp, ride_name, wait, status)
+            VALUES (?, ?, ?, ?)
+        """, (timestamp, r["name"], r["wait"], r["status"]))
+
+    conn.commit()
+    conn.close()
 
 
-while True:
-    get_wait_times()
-    print("\nRefreshing in 15 minutes...\n")
-    time.sleep(900)
+# ----------------------------
+# MAIN LOOP
+# ----------------------------
+def run_scraper():
+    os.makedirs("data", exist_ok=True)
+    init_db()
+
+    while True:
+        rides = get_wait_times()
+        save_to_db(rides)
+
+        print(f"Saved snapshot at {datetime.now(timezone.utc).isoformat()}")
+        time.sleep(900)  # 15 minutes
+
+
+if __name__ == "__main__":
+    run_scraper()
